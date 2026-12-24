@@ -212,5 +212,80 @@ class Freshness(unittest.TestCase):
         self.assertEqual(self.check({"ok": False}), 1)
 
 
+class RssFallback(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        collect.DATA = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.xml = (FIX / "newsroom_rss.xml").read_bytes()
+
+    def client(self, status=200, body=None, blocked=False):
+        outer = self
+
+        class C:
+            def get(self, path):
+                if blocked:
+                    raise collect.Blocked("blocked by Bursa's bot protection (HTTP 202, WAF challenge): " + path)
+                return SimpleNamespace(status_code=status, content=body if body is not None else outer.xml, text="")
+        return C()
+
+    def test_parse_feed(self):
+        items = collect.parse_rss(self.xml)
+        self.assertEqual(len(items), 20)
+        self.assertEqual(items[0]["id"], "2639791")
+        self.assertEqual(items[0]["published_date"], "2026-12-23")
+        self.assertEqual(items[0]["url"], "https://bursa.listedcompany.com/news.html/id/2639791")
+
+    def test_new_items_become_stubs_and_events(self):
+        events = []
+        res = collect.rss_fallback(self.client(), events)
+        self.assertEqual((res["ok"], res["new"]), (True, 20))
+        recs = json.loads((collect.DATA / "notices" / "2026.json").read_text(encoding="utf-8"))
+        r = next(r for r in recs if r["id"] == "2639791")
+        self.assertEqual((r["fetch_status"], r["via"], r["category"], r["listed"]), ("pending", "rss", "other", True))
+        self.assertNotIn("body_text", r)
+        self.assertEqual({e["event_type"] for e in events}, {"notice.created"})
+        self.assertTrue(all(e["via"] == "rss" for e in events))
+
+    def test_never_overwrites_and_never_removes(self):
+        stored = [{"id": "2639791", "title": "FULL", "published_date": "2026-12-23", "year": 2026, "listed": True,
+                   "body_text": "kept", "fetch_status": "ok", "first_seen_at": "x", "category": "shareholding",
+                   "url": "u", "versions": []}]
+        (collect.DATA / "notices").mkdir(parents=True)
+        (collect.DATA / "notices" / "2026.json").write_text(json.dumps(stored), encoding="utf-8")
+        res = collect.rss_fallback(self.client(), [])
+        self.assertEqual(res["new"], 19)
+        recs = {r["id"]: r for r in json.loads((collect.DATA / "notices" / "2026.json").read_text(encoding="utf-8"))}
+        self.assertEqual(recs["2639791"]["body_text"], "kept")
+        self.assertEqual(recs["2639791"]["category"], "shareholding")
+
+    def test_second_run_adds_nothing(self):
+        collect.rss_fallback(self.client(), [])
+        events = []
+        self.assertEqual(collect.rss_fallback(self.client(), events)["new"], 0)
+        self.assertEqual(events, [])
+
+    def test_a_challenged_feed_is_reported_not_bypassed(self):
+        res = collect.rss_fallback(self.client(blocked=True), [])
+        self.assertFalse(res["ok"])
+        self.assertIn("bot protection", res["reason"])
+        self.assertFalse((collect.DATA / "notices").exists())
+
+    def test_bad_feed_is_a_failure_not_a_crash(self):
+        self.assertFalse(collect.rss_fallback(self.client(body=b"<html>nope</html>"), [])["ok"])
+        self.assertFalse(collect.rss_fallback(self.client(status=500), [])["ok"])
+
+    def test_stub_is_completed_by_the_next_normal_run(self):
+        collect.rss_fallback(self.client(), [])
+        L = [(i["id"], "23 Dec 2026") for i in collect.parse_rss(self.xml)]       # the page lists every item
+        events = []
+        st = collect.process_year(FakeClient(L, {i[0]: "full body" for i in L}), 2026, events, None, False)
+        recs = json.loads((collect.DATA / "notices" / "2026.json").read_text(encoding="utf-8"))
+        r = next(r for r in recs if r["id"] == "2639791")
+        self.assertEqual((r["fetch_status"], r["body_text"]), ("ok", "full body"))
+        self.assertEqual(r["via"], "rss")                       # provenance stays
+        self.assertEqual(st["updated"], 0)                      # completing a stub is not an edit
+
+
 if __name__ == "__main__":
     unittest.main()

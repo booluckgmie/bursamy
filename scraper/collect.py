@@ -276,6 +276,62 @@ def process_year(client: Client, year: int, events: list[dict], recheck_since: s
     return st
 
 
+RSS_PATH = "/newsroom_rss.html"
+
+
+def parse_rss(xml: bytes) -> list[dict]:
+    """Items of the site's published RSS feed (latest ~20): id, title, date, url. No body, no category."""
+    import xml.etree.ElementTree as ET
+    items = []
+    for it in ET.fromstring(xml).iter("item"):
+        link = (it.findtext("link") or "").strip()
+        m = re.search(r"/news\.html/id/(\d+)", link)
+        try:
+            pub = datetime.strptime(" ".join((it.findtext("pubDate") or "").split()[:3]), "%d %b %Y").date()
+        except ValueError:
+            continue
+        if m:
+            items.append({"id": m.group(1), "title": clean(it.findtext("title") or ""), "published_date": pub.isoformat(),
+                          "year": pub.year, "url": f"{BASE}/news.html/id/{m.group(1)}"})
+    return items
+
+
+def rss_fallback(client: Client, events: list[dict]) -> dict:
+    """When the HTML pages are blocked, learn of NEW announcements from the site's own RSS feed.
+
+    The feed is published for programs to read; this is not a way around a challenge: if the feed is challenged too the
+    run just stays blocked. New items are stored as stubs (title, date, link; `fetch_status: pending`, `via: rss`) and the
+    next normal run fills in the body and category. Nothing is ever judged removed from a 20-item feed."""
+    try:
+        resp = client.get(RSS_PATH)
+        if resp.status_code != 200:
+            return {"ok": False, "reason": f"HTTP {resp.status_code}", "new": 0}
+        feed = parse_rss(resp.content)
+    except Blocked as e:
+        return {"ok": False, "reason": str(e), "new": 0}
+    except Exception as e:
+        return {"ok": False, "reason": f"{type(e).__name__}: {e}", "new": 0}
+    if not feed:
+        return {"ok": False, "reason": "feed had no readable items", "new": 0}
+    ts, new, by_year = now_iso(), 0, {}
+    for it in feed:
+        y = it["year"]
+        if y not in by_year:
+            by_year[y] = {r["id"]: r for r in read_json(DATA / "notices" / f"{y}.json", [])}
+        if it["id"] in by_year[y]:
+            continue
+        rec = {**it, "category": "other", "first_seen_at": ts, "last_changed_at": ts, "last_checked_at": ts, "listed": True,
+               "versions": [], "fetch_status": "pending", "fetch_error": None, "via": "rss"}
+        by_year[y][rec["id"]] = rec
+        events.append(event("notice.created", rec, ts, via="rss"))
+        new += 1
+    for y, recs in by_year.items():
+        if any(r.get("via") == "rss" and r["first_seen_at"] == ts for r in recs.values()):
+            write_json(DATA / "notices" / f"{y}.json",
+                       sorted(recs.values(), key=lambda r: (r["published_date"], r["id"]), reverse=True))
+    return {"ok": True, "new": new, "feed_items": len(feed), "newest": max(i["published_date"] for i in feed)}
+
+
 def rebuild_index() -> int:
     rows = []
     for f in sorted((DATA / "notices").glob("*.json")):
@@ -332,13 +388,19 @@ def main(argv=None) -> int:
         except Exception as e:                                   # one bad year must not hide the others
             problems.append(f"{y}: {e}")
             log.error("%s FAILED: %s", y, e)
+    rss = rss_fallback(client, events) if blocked else None
+    if rss:
+        log.info("RSS fallback: %s", rss)
     append_events(events)
     total = rebuild_index()
     prev = read_json(DATA / "health.json", {})
     health = {"ok": not problems, "blocked": blocked, "problems": problems, "checked_at": now_iso(),
               "last_success_at": now_iso() if not problems else prev.get("last_success_at"), "indexed": total,
               "years_checked": years}
-    if blocked and prev.get("blocked") and prev.get("problems") == problems:
+    if rss:
+        health["rss_fallback"] = rss
+        health["partial_success_at"] = now_iso() if rss["ok"] else prev.get("partial_success_at")
+    if blocked and prev.get("blocked") and prev.get("problems") == problems and not (rss and rss.get("new")):
         log.info("still blocked; health.json unchanged (keeps the repo quiet)")
     else:
         write_json(DATA / "health.json", health)

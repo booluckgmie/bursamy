@@ -52,3 +52,10 @@ Every 2 hours (Windows Task Scheduler, run as your user):
 ```
 schtasks /Create /SC HOURLY /MO 2 /TN "bursamy-update" /TR "powershell -NoProfile -ExecutionPolicy Bypass -File D:\Project\api-project\bursa-release\update_local.ps1"
 ```
+
+## RSS fallback (when GitHub's runners are blocked and the PC is off)
+If the HTML pages are challenged, the collector reads the site's own RSS feed (`/newsroom_rss.html`, the latest ~20 items) and
+stores any new announcement as a **stub**: title, date and link, `fetch_status: pending`, `via: rss`, no body or category
+(`category: other`). The next normal run (for example `update_local.ps1`) lists the year, reads the page and completes the stub.
+The feed is never used to judge removals, an edited item is never overwritten from it, and if the feed is challenged too the
+run just stays blocked. `data/health.json` then carries `rss_fallback` and `partial_success_at`.
