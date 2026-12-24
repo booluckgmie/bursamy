@@ -38,3 +38,17 @@ python -m unittest discover -s tests -t .
 Bursa's site sits behind AWS WAF bot protection and sometimes answers with a challenge (`HTTP 202`, header `x-amzn-waf-action: challenge`, empty body) instead of the page, notably to GitHub's runners. The collector does not try to get past it. It recognises the challenge, stops after the first request (no retries), and records it in `data/health.json` (`blocked: true`, `problems`), leaving `last_success_at` and all stored notices as they were. A blocked run exits 0, and `health.json` is rewritten only when the state changes, so a long block does not fill the repo with commits.
 
 The scheduled run turns red only when there has been no success for 36 hours (`python -m scraper.check_freshness`). The discovery run is twice a day; `/health` shows `blocked` and `age_days`. For a lasting fix, ask Bursa for an official feed or an allowlist for this crawler.
+
+## Local updates (when GitHub's runners are blocked)
+Bursa's firewall answers GitHub-hosted runners with a bot challenge (HTTP 202) and the collector stops, by design. Normal
+connections are served, so run the same collector from a PC and push the data:
+
+```
+powershell -ExecutionPolicy Bypass -File update_local.ps1
+```
+
+Every 2 hours (Windows Task Scheduler, run as your user):
+
+```
+schtasks /Create /SC HOURLY /MO 2 /TN "bursamy-update" /TR "powershell -NoProfile -ExecutionPolicy Bypass -File D:\Project\api-project\bursa-release\update_local.ps1"
+```
