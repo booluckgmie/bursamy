@@ -2,7 +2,7 @@ name: update-notices
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # discover new announcements (current year)
+    - cron: "17 */12 * * *"  # discover new announcements (current year), twice a day
     - cron: "0 20 * * *"     # daily 04:00 MYT: re-read the last 45 days for edits
     - cron: "0 21 * * 0"     # weekly: re-list every year (catches backdated additions and retractions)
   workflow_dispatch:
@@ -65,3 +65,7 @@ jobs:
             echo "push failed (attempt ${attempt}); retrying"; sleep $((attempt * 10))
           done
           echo "push failed after 4 attempts"; exit 1
+
+      # A blocked run exits 0 (see scraper/collect.py). Go red only when there has been no success for 36 hours.
+      - name: Check collection freshness
+        run: python -m scraper.check_freshness

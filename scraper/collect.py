@@ -44,6 +44,16 @@ log = logging.getLogger("bursa")
 
 
 # --------------------------------------------------------------------------- http
+class Blocked(RuntimeError):
+    """Bursa's bot protection (AWS WAF) answered with a challenge instead of the page.
+    Not retried and not worked around: the run stops and says so."""
+
+
+def is_waf_challenge(r) -> bool:
+    action = (r.headers.get("x-amzn-waf-action") or "").lower()
+    return action in ("challenge", "captcha")
+
+
 class Client:
     def __init__(self, delay: float = 0.6, timeout: int = 40):
         self.s = requests.Session()
@@ -61,6 +71,8 @@ class Client:
             except requests.RequestException:
                 r = None
             self._last = time.monotonic()
+            if r is not None and is_waf_challenge(r):
+                raise Blocked(f"blocked by Bursa's bot protection (HTTP {r.status_code}, WAF {r.headers.get('x-amzn-waf-action')}): {url}")
             if r is not None and r.status_code < 500 and r.status_code != 429:
                 return r
             time.sleep(2 ** attempt * 3)
@@ -305,22 +317,34 @@ def main(argv=None) -> int:
     since = (today - timedelta(days=args.recheck_days)).isoformat() if args.recheck_days else None
 
     client, events, problems, stats = Client(delay=args.delay), [], [], []
+    blocked = False
     for y in years:
         try:
             st = process_year(client, y, events, since, args.recheck_all)
             stats.append(st)
             log.info("%s listed=%s stored=%s created=%s updated=%s removed=%s restored=%s errors=%s", y, st["listed"],
                      st["stored"], st["created"], st["updated"], st["removed"], st["restored"], st["errors"])
+        except Blocked as e:                                     # every other year would be blocked too: stop, don't hammer
+            blocked = True
+            problems.append(f"{y}: {e}")
+            log.warning("BLOCKED: %s", e)
+            break
         except Exception as e:                                   # one bad year must not hide the others
             problems.append(f"{y}: {e}")
             log.error("%s FAILED: %s", y, e)
     append_events(events)
     total = rebuild_index()
     prev = read_json(DATA / "health.json", {})
-    write_json(DATA / "health.json", {"ok": not problems, "problems": problems, "checked_at": now_iso(),
-        "last_success_at": now_iso() if not problems else prev.get("last_success_at"), "indexed": total,
-        "years_checked": years})
-    return 1 if problems else 0
+    health = {"ok": not problems, "blocked": blocked, "problems": problems, "checked_at": now_iso(),
+              "last_success_at": now_iso() if not problems else prev.get("last_success_at"), "indexed": total,
+              "years_checked": years}
+    if blocked and prev.get("blocked") and prev.get("problems") == problems:
+        log.info("still blocked; health.json unchanged (keeps the repo quiet)")
+    else:
+        write_json(DATA / "health.json", health)
+    # A block is expected from time to time and the next run recovers: it is not a failed run.
+    # The workflow's freshness check turns red only after FRESH_LIMIT_HOURS without a success.
+    return 0 if blocked else (1 if problems else 0)
 
 
 if __name__ == "__main__":
