@@ -1,18 +1,10 @@
 {
- "blocked": true,
- "checked_at": "2026-12-25T06:21:50+00:00",
+ "blocked": false,
+ "checked_at": "2026-12-25T06:38:12+00:00",
  "indexed": 3486,
- "last_success_at": "2026-12-25T04:38:11+00:00",
- "ok": false,
- "partial_success_at": null,
- "problems": [
-  "2026: blocked by Bursa's bot protection (HTTP 202, WAF challenge): https://bursa.listedcompany.com/newsroom.html/year/2026"
- ],
- "rss_fallback": {
-  "new": 0,
-  "ok": false,
-  "reason": "blocked by Bursa's bot protection (HTTP 202, WAF challenge): https://bursa.listedcompany.com/newsroom_rss.html"
- },
+ "last_success_at": "2026-12-25T06:38:12+00:00",
+ "ok": true,
+ "problems": [],
  "years_checked": [
   2026
  ]
